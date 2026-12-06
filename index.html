@@ -1,0 +1,2048 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VFR Flight Chart & Planner (RJFM / RJFN)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    html, body {
+      height: 100%;
+      height: 100dvh;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+
+    .font-mono-aviation {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* 国土地理院 淡色地図を航空図風のクリーンな単色ベースに調整 */
+    .gsi-mono-tiles {
+      filter: grayscale(100%) contrast(106%) brightness(102%);
+    }
+
+    .leaflet-container {
+      width: 100%;
+      height: 100%;
+      background-color: #e2e8f0;
+      font-family: 'Inter', sans-serif;
+      cursor: crosshair;
+    }
+
+    .leaflet-div-icon {
+      background: transparent !important;
+      border: none !important;
+    }
+
+    .chart-label-shadow {
+      text-shadow:
+        -1.5px -1.5px 0 #ffffff,
+         1.5px -1.5px 0 #ffffff,
+        -1.5px  1.5px 0 #ffffff,
+         1.5px  1.5px 0 #ffffff,
+         0px    1.5px 2px rgba(255,255,255,0.95);
+    }
+
+    .compass-rose-overlay {
+      pointer-events: none !important;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+</head>
+<body class="flex flex-col md:flex-row h-full w-full overflow-hidden select-none">
+
+  <!-- 左サイドバー：フライトプラン管理パネル -->
+  <aside class="w-full md:w-[350px] lg:w-[370px] h-[44%] md:h-full min-h-0 flex flex-col bg-white border-t md:border-t-0 md:border-r border-slate-300 shadow-sm z-20 order-2 md:order-1">
+    
+    <!-- 固定ヘッダー：フライトプラン概要 -->
+    <div class="p-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+      <div class="flex items-center justify-between mb-2">
+        <div class="flex items-center gap-2">
+          <span class="inline-flex items-center justify-center w-6 h-6 rounded-md bg-sky-700 text-white font-mono-aviation text-xs font-bold">FP</span>
+          <div>
+            <h1 class="text-sm font-bold text-slate-900 leading-tight">FLIGHT PLANNER</h1>
+            <p class="text-[11px] text-slate-500 font-mono-aviation">RJFM / RJFN VFR CHART (VAR 7°W)</p>
+          </div>
+        </div>
+        <span id="leg-count-badge" class="px-2 py-0.5 rounded-full text-[11px] font-mono-aviation font-semibold bg-slate-200 text-slate-700">
+          0 LEGS
+        </span>
+      </div>
+
+      <!-- メトリクスカード（総距離 NM / km / 所要時間） -->
+      <div class="grid grid-cols-3 gap-2 mt-2">
+        <div class="bg-white border border-slate-200 rounded-lg p-2">
+          <div class="text-[10px] font-semibold text-slate-500 uppercase">総距離 (NM)</div>
+          <div id="total-dist-nm" class="text-base font-bold font-mono-aviation text-sky-700 mt-0.5">0.0 NM</div>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-lg p-2">
+          <div class="text-[10px] font-semibold text-slate-500 uppercase">総距離 (KM)</div>
+          <div id="total-dist-km" class="text-base font-bold font-mono-aviation text-slate-800 mt-0.5">0.0 km</div>
+        </div>
+        <div class="bg-white border border-slate-200 rounded-lg p-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-semibold text-slate-500 uppercase">ETE</span>
+            <div class="flex items-center gap-0.5">
+              <input id="cruise-speed-input" type="number" min="40" max="600" step="5" value="120"
+                class="w-10 text-right text-[10px] font-mono-aviation font-bold bg-slate-100 border border-slate-300 rounded px-1 py-0 text-slate-800 focus:outline-none focus:border-sky-600"
+                title="巡航速度 (kt)" />
+              <span class="text-[9px] font-mono-aviation text-slate-500">kt</span>
+            </div>
+          </div>
+          <div id="total-ete" class="text-base font-bold font-mono-aviation text-emerald-700 mt-0.5">00:00</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- スクロール領域：ウェイポイント一覧 -->
+    <div id="waypoint-list-container" class="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 bg-slate-50/60">
+      <div id="empty-plan-state" class="h-full flex flex-col items-center justify-center text-center px-4 py-8 text-slate-500">
+        <div class="w-11 h-11 rounded-full bg-slate-200/80 flex items-center justify-center mb-2.5 text-slate-600">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+          </svg>
+        </div>
+        <p class="text-xs font-semibold text-slate-700">ルートが未設定です</p>
+        <p class="text-[11px] text-slate-500 mt-1 leading-relaxed">
+          チャート上の空港・NAVAID・Visual REP・山岳/障害物・Departureポイント・任意地点をタップして詳細を確認し、「フライトプランに追加」を押してください。
+        </p>
+      </div>
+      <div id="waypoint-items" class="space-y-2"></div>
+    </div>
+
+    <!-- 固定フッター：ルート操作ボタン -->
+    <div class="p-3 bg-white border-t border-slate-200 shrink-0 flex items-center gap-2">
+      <button id="btn-undo" type="button" disabled
+        class="flex-1 py-2 px-3 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none transition flex items-center justify-center gap-1.5">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" />
+        </svg>
+        <span>1つ戻す</span>
+      </button>
+      <button id="btn-clear" type="button" disabled
+        class="flex-1 py-2 px-3 rounded-lg text-xs font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:pointer-events-none transition flex items-center justify-center gap-1.5">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+        </svg>
+        <span>全消去</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 右側メイン領域：マップ＆オーバーレイUI -->
+  <main class="relative flex-1 min-h-0 h-[56%] md:h-full w-full order-1 md:order-2">
+    <div id="map" class="w-full h-full z-0"></div>
+
+    <!-- 上部ツールバー：レイヤー切替ボタン群 -->
+    <div class="absolute top-3 left-12 right-3 z-[1000] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+      <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+        <button id="toggle-rings" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-700 text-white border border-sky-800 shadow-sm hover:bg-sky-800 transition">
+          5NM圏: ON
+        </button>
+        <button id="toggle-compass" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 text-white border border-blue-800 shadow-sm hover:bg-blue-800 transition">
+          コンパスローズ: ON
+        </button>
+        <button id="toggle-navaids" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-700 text-white border border-indigo-800 shadow-sm hover:bg-indigo-800 transition">
+          NAVAID: ON
+        </button>
+        <button id="toggle-vrp" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white border border-slate-900 shadow-sm hover:bg-slate-900 transition">
+          Visual REP: ON
+        </button>
+        <button id="toggle-obstacles" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-700 text-white border border-amber-800 shadow-sm hover:bg-amber-800 transition">
+          障害物・山岳: ON
+        </button>
+        <button id="btn-recenter" type="button"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-800 border border-slate-300 shadow-sm hover:bg-slate-100 transition">
+          中心へ戻る
+        </button>
+      </div>
+
+      <!-- カーソル座標・ズーム表示バッジ -->
+      <div class="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/95 border border-slate-300 shadow-sm text-[11px] font-mono-aviation text-slate-700 pointer-events-auto">
+        <span id="cursor-coords-display">31°58'49"N 131°27'00"E</span>
+        <span class="text-slate-300">|</span>
+        <span id="zoom-level-display">Z: 11</span>
+      </div>
+    </div>
+
+    <!-- 右下：選択ポイント詳細カード（マップ上の吹き出しは一切出さず、ここでのみ詳細表示＆追加確定） -->
+    <div id="point-detail-card"
+      class="hidden absolute bottom-4 right-3 left-3 sm:left-auto sm:w-[360px] max-h-[82%] overflow-y-auto z-[1100] bg-white/98 backdrop-blur border border-slate-300 rounded-xl shadow-xl p-3.5 transition-all">
+      
+      <!-- 合体アイコン選択時の切替タブ（空港 / NAVAID） -->
+      <div id="detail-switcher" class="hidden grid grid-cols-2 gap-1 p-1 mb-2.5 rounded-lg bg-slate-100 border border-slate-200"></div>
+
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-200">
+        <div class="min-w-0">
+          <span id="detail-type-badge" class="inline-block px-2 py-0.5 rounded text-[10px] font-mono-aviation font-bold bg-sky-100 text-sky-800 mb-1">
+            WAYPOINT
+          </span>
+          <h2 id="detail-name" class="text-sm font-bold text-slate-900 truncate">---</h2>
+          <p id="detail-subname" class="text-[11px] text-slate-500 truncate">---</p>
+        </div>
+        <button id="btn-close-detail" type="button" aria-label="詳細を閉じる"
+          class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition shrink-0">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="detail-rows" class="py-2.5 space-y-1.5 text-xs"></div>
+
+      <!-- 空港選択時専用：トラフィックパターン＆Departure選択セクション -->
+      <div id="airport-pattern-controls" class="hidden pt-2.5 pb-2 border-t border-slate-200 space-y-2.5"></div>
+
+      <div class="pt-2 border-t border-slate-200 flex items-center gap-2">
+        <button id="btn-confirm-add-waypoint" type="button"
+          class="flex-1 py-2 px-3 rounded-lg text-xs font-bold bg-sky-700 text-white hover:bg-sky-800 active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-1.5">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+          </svg>
+          <span>フライトプランに追加</span>
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ==========================================
+      // 1. 航空データ・定数定義 (AIP JAPAN 準拠)
+      // ==========================================
+      const NM_TO_METERS = 1852;
+      const FIVE_NM_METERS = 5 * NM_TO_METERS; // 9,260m
+      const COMPASS_ROSE_RADIUS_NM = 3.5; // VOR/TACAN コンパスローズ半径 (3.5NM)
+      const MAG_VAR_WEST = 7.0; // VAR 7°W (2020) -> 磁北 = 353°T (-7°T)
+
+      const AIRPORTS = {
+        RJFM: {
+          id: 'RJFM',
+          icao: 'RJFM',
+          name: '宮崎空港',
+          enName: 'MIYAZAKI AIRPORT',
+          lat: 31.877222,
+          lon: 131.448611,
+          elevFt: 20,
+          elevM: 6,
+          runway: 'RWY 09 / 27 (2,500m × 45m)',
+          rwyLengthNm: 1.35,
+          tower: '118.3 / 126.2 MHz',
+          color: '#0369a1',
+          ringColor: '#0284c7',
+          colocatedNavaidId: 'MZE',
+          runways: [
+            { id: '09', label: 'RWY 09', magHdg: 90, trueHdg: 83 },
+            { id: '27', label: 'RWY 27', magHdg: 270, trueHdg: 263 }
+          ]
+        },
+        RJFN: {
+          id: 'RJFN',
+          icao: 'RJFN',
+          name: '新田原基地',
+          enName: 'NYUTABARU AIR BASE',
+          lat: 32.083611,
+          lon: 131.451111,
+          elevFt: 259,
+          elevM: 79,
+          runway: 'RWY 10 / 28 (2,700m × 45m)',
+          rwyLengthNm: 1.46,
+          tower: '126.2 / 236.8 MHz',
+          color: '#be123c',
+          ringColor: '#e11d48',
+          colocatedNavaidId: 'NHT',
+          runways: [
+            { id: '10', label: 'RWY 10', magHdg: 100, trueHdg: 93 },
+            { id: '28', label: 'RWY 28', magHdg: 280, trueHdg: 273 }
+          ]
+        }
+      };
+
+      const NAVAIDS = {
+        MZE: {
+          id: 'MZE',
+          ident: 'MZE',
+          name: '宮崎 VOR/DME',
+          enName: 'MIYAZAKI VOR/DME',
+          type: 'VOR/DME',
+          freq: '112.4 MHz',
+          shortFreq: '112.4',
+          channel: 'CH-71X',
+          lat: 31.878700,
+          lon: 131.436996,
+          elevFt: 32,
+          elevM: 10,
+          airportIcao: 'RJFM',
+          roseColor: '#1d4ed8',
+          remarks: 'RJFM RWY 09 北西端付近に設置 (High/Low enroute)'
+        },
+        NHT: {
+          id: 'NHT',
+          ident: 'NHT',
+          name: '新田原 TACAN',
+          enName: 'NYUTABARU TACAN',
+          type: 'TACAN',
+          freq: '117.1 MHz',
+          shortFreq: '117.1',
+          channel: 'CH-118X',
+          lat: 32.083611,
+          lon: 131.451111,
+          elevFt: 259,
+          elevM: 79,
+          airportIcao: 'RJFN',
+          roseColor: '#be123c',
+          remarks: '新田原基地 (RJFN) 飛行場併設 TACAN'
+        }
+      };
+
+      // 球面三角法（Forward Geodesic）による座標算出
+      function computeDestinationPoint(latDeg, lonDeg, trueBearingDeg, distanceNm) {
+        const R = 6371000;
+        const d = distanceNm * NM_TO_METERS;
+        const angDist = d / R;
+        const brg = (((trueBearingDeg % 360) + 360) % 360) * (Math.PI / 180);
+        const lat1 = (latDeg * Math.PI) / 180;
+        const lon1 = (lonDeg * Math.PI) / 180;
+
+        const lat2 = Math.asin(
+          Math.sin(lat1) * Math.cos(angDist) +
+          Math.cos(lat1) * Math.sin(angDist) * Math.cos(brg)
+        );
+        const lon2 = lon1 + Math.atan2(
+          Math.sin(brg) * Math.sin(angDist) * Math.cos(lat1),
+          Math.cos(angDist) - Math.sin(lat1) * Math.sin(lat2)
+        );
+
+        return {
+          lat: (lat2 * 180) / Math.PI,
+          lon: (((lon2 * 180) / Math.PI + 540) % 360) - 180
+        };
+      }
+
+      const VRP_SPECS = [
+        { callSign: 'ARITA', jpName: '有田', brgTrue: 312, distNm: 6.5, remarks: '東九州自動車道大淀川橋' },
+        { callSign: 'AIOI', jpName: '相生', brgTrue: 330, distNm: 5.5, remarks: '宮崎西環状線相生橋' },
+        { callSign: 'SHIOJI', jpName: '塩路', brgTrue: 16, distNm: 5.6, remarks: '一ツ葉有料道路一ツ葉PA' },
+        { callSign: 'HITOTSUBA', jpName: '一ツ葉', brgTrue: 18, distNm: 3.4, remarks: 'サンビーチ一ツ葉' },
+        { callSign: 'KAEDA', jpName: '加江田', brgTrue: 175, distNm: 3.7, remarks: '加江田川河口' },
+        { callSign: 'SHIRAHAMA', jpName: '白浜', brgTrue: 160, distNm: 5.8, remarks: '戸崎鼻先端のホテル' },
+        { callSign: 'TANO', jpName: '田野', brgTrue: 246, distNm: 8.2, remarks: '宮崎自動車道田野IC' }
+      ];
+
+      const VISUAL_REPS = VRP_SPECS.map((item) => {
+        const pt = computeDestinationPoint(AIRPORTS.RJFM.lat, AIRPORTS.RJFM.lon, item.brgTrue, item.distNm);
+        return {
+          id: 'VRP_' + item.callSign,
+          callSign: item.callSign,
+          jpName: item.jpName,
+          brgTrue: item.brgTrue,
+          distNm: item.distNm,
+          remarks: item.remarks,
+          lat: pt.lat,
+          lon: pt.lon
+        };
+      });
+
+      const MOUNTAINS = [
+        {
+          id: 'MTN_WANITSUKA',
+          name: '鰐塚山',
+          enName: 'Mt. Wanitsuka',
+          lat: 31.7897,
+          lon: 131.3008,
+          elevFt: 3668,
+          elevM: 1118,
+          remarks: '宮崎平野南西の主要最高峰（山頂付近にテレビ・FM送信鉄塔群あり）'
+        },
+        {
+          id: 'MTN_OSUZU',
+          name: '尾鈴山',
+          enName: 'Mt. Osuzu',
+          lat: 32.2981,
+          lon: 131.4258,
+          elevFt: 4610,
+          elevM: 1405,
+          remarks: '新田原基地(RJFN)北方の主要山岳ピーク'
+        },
+        {
+          id: 'MTN_BOROISHI',
+          name: '双石山',
+          enName: 'Mt. Boroishi',
+          lat: 31.7875,
+          lon: 131.3853,
+          elevFt: 1670,
+          elevM: 509,
+          remarks: '宮崎空港南西の岩峰・VFR目標'
+        },
+        {
+          id: 'MTN_MOKUDO',
+          name: '杢道山',
+          enName: 'Mt. Mokudo',
+          lat: 31.8392,
+          lon: 131.2683,
+          elevFt: 1759,
+          elevM: 536,
+          remarks: '鰐塚山北西側の山稜標高点'
+        },
+        {
+          id: 'MTN_KOMATSU',
+          name: '小松山',
+          enName: 'Mt. Komatsu',
+          lat: 32.0294,
+          lon: 131.3911,
+          elevFt: 705,
+          elevM: 215,
+          remarks: '新田原基地(RJFN)南西側の丘陵ピーク'
+        },
+        {
+          id: 'MTN_CHAUSUBARU',
+          name: '茶臼原丘陵',
+          enName: 'Chausubaru Ridge',
+          lat: 32.1264,
+          lon: 131.3756,
+          elevFt: 404,
+          elevM: 123,
+          remarks: '新田原基地(RJFN)北西側台地の標高点'
+        }
+      ];
+
+      const OBSTACLES = [
+        {
+          id: 'OBS_WANITSUKA_TWR',
+          name: '鰐塚山テレビ・FM送信鉄塔群',
+          enName: 'Wanitsuka Broadcast Towers (Group)',
+          lat: 31.7905,
+          lon: 131.3019,
+          amslFt: 3839,
+          amslM: 1170,
+          aglFt: null,
+          aglM: null,
+          isGroup: true,
+          remarks: 'グループ鉄塔（航空障害灯装備・山頂電波塔群）'
+        },
+        {
+          id: 'OBS_SEAGAIA',
+          name: 'シーガイア高層棟',
+          enName: 'Seagaia High-Rise Tower',
+          lat: 31.9592,
+          lon: 131.4664,
+          amslFt: 531,
+          amslM: 162,
+          aglFt: 505,
+          aglM: 154,
+          isGroup: false,
+          remarks: '一ツ葉海岸の高層建築物（航空障害灯あり）'
+        },
+        {
+          id: 'OBS_MIYAZAKI_COMM',
+          name: '宮崎通信鉄塔',
+          enName: 'Miyazaki Comm Tower',
+          lat: 31.9114,
+          lon: 131.4239,
+          amslFt: 387,
+          amslM: 118,
+          aglFt: 361,
+          aglM: 110,
+          isGroup: false,
+          remarks: '宮崎市街中心部の通信鉄塔（航空障害灯あり）'
+        },
+        {
+          id: 'OBS_HITOTSUBA_BRG',
+          name: '一ツ葉大橋',
+          enName: 'Hitotsuba Bridge Pylon',
+          lat: 31.9169,
+          lon: 131.4647,
+          amslFt: 157,
+          amslM: 48,
+          aglFt: 148,
+          aglM: 45,
+          isGroup: false,
+          remarks: '大淀川河口付近の斜張橋主塔（航空障害灯あり）'
+        },
+        {
+          id: 'OBS_TAKANABE_TWR',
+          name: '高鍋中継鉄塔',
+          enName: 'Takanabe Relay Tower',
+          lat: 32.1328,
+          lon: 131.4889,
+          amslFt: 443,
+          amslM: 135,
+          aglFt: 302,
+          aglM: 92,
+          isGroup: false,
+          remarks: '新田原基地(RJFN)北東側の無線中継鉄塔'
+        },
+        {
+          id: 'OBS_HITOTSUSE_PYLON',
+          name: '一ツ瀬川送電鉄塔群',
+          enName: 'Hitotsuse Power Pylons (Group)',
+          lat: 32.0558,
+          lon: 131.4611,
+          amslFt: 249,
+          amslM: 76,
+          aglFt: 230,
+          aglM: 70,
+          isGroup: true,
+          remarks: '新田原基地(RJFN)南東の一ツ瀬川横断高圧送電鉄塔群'
+        }
+      ];
+
+      // ==========================================
+      // 2. アプリケーション状態
+      // ==========================================
+      const state = {
+        showRings: true,
+        showCompassRose: true,
+        showNavaids: true,
+        showVrp: true,
+        showObstacles: true,
+        selectedPoint: null,
+        waypoints: [],
+        nextCustomIndex: 1,
+        activePattern: null // { airportId: 'RJFM'|'RJFN', rwyId: '09'|'27'|'10'|'28', direction: 'LEFT'|'RIGHT' }
+      };
+
+      let map = null;
+      let layers = {
+        rings: null,
+        compassRoses: null,
+        trafficPattern: null,
+        airportsAndNavaids: null,
+        vrp: null,
+        obstacles: null,
+        selectionHighlight: null,
+        routeLine: null,
+        routeMarkers: null
+      };
+
+      // ==========================================
+      // 3. 測地計算・フォーマットユーティリティ
+      // ==========================================
+      function formatDMS(deg, isLat) {
+        const hemi = isLat ? (deg >= 0 ? 'N' : 'S') : (deg >= 0 ? 'E' : 'W');
+        const abs = Math.abs(deg);
+        const d = Math.floor(abs);
+        const mFloat = (abs - d) * 60;
+        const m = Math.floor(mFloat);
+        const s = Math.round((mFloat - m) * 60);
+        const dStr = isLat ? String(d).padStart(2, '0') : String(d).padStart(3, '0');
+        const mStr = String(m).padStart(2, '0');
+        const sStr = String(s).padStart(2, '0');
+        return `${dStr}°${mStr}'${sStr}"${hemi}`;
+      }
+
+      function computeLegMetrics(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const phi1 = (lat1 * Math.PI) / 180;
+        const phi2 = (lat2 * Math.PI) / 180;
+        const dPhi = ((lat2 - lat1) * Math.PI) / 180;
+        const dLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+        const a =
+          Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+          Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        const distMeters = R * c;
+        const distNm = distMeters / NM_TO_METERS;
+        const distKm = distMeters / 1000;
+
+        const y = Math.sin(dLambda) * Math.cos(phi2);
+        const x =
+          Math.cos(phi1) * Math.sin(phi2) -
+          Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+        const trueDeg = (((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+        const magDeg = (trueDeg + MAG_VAR_WEST + 360) % 360;
+
+        return {
+          distNm,
+          distKm,
+          trueDeg,
+          magDeg
+        };
+      }
+
+      function padHeading(deg) {
+        const rounded = Math.round(((deg % 360) + 360) % 360);
+        return String(rounded === 0 ? 360 : rounded).padStart(3, '0');
+      }
+
+      function formatNumber(n) {
+        return n.toLocaleString('en-US');
+      }
+
+      // ==========================================
+      // 4. VOR / TACAN コンパスローズ SVG オーバーレイ生成
+      // ==========================================
+      function buildCompassRoseSvgString(ident, color) {
+        const cx = 300;
+        const cy = 300;
+        const outerR = 236;
+        const innerR = 198;
+        let ticksSvg = '';
+        let labelsSvg = '';
+
+        for (let deg = 0; deg < 360; deg += 5) {
+          const rad = ((deg - 90) * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+
+          const isThirty = deg % 30 === 0;
+          const isTen = deg % 10 === 0;
+
+          let rStart = outerR - 8;
+          let strokeWidth = 1.1;
+          let opacity = 0.65;
+
+          if (isThirty) {
+            rStart = innerR;
+            strokeWidth = 2.1;
+            opacity = 0.92;
+          } else if (isTen) {
+            rStart = outerR - 15;
+            strokeWidth = 1.5;
+            opacity = 0.8;
+          }
+
+          const x1 = (cx + rStart * cos).toFixed(2);
+          const y1 = (cy + rStart * sin).toFixed(2);
+          const x2 = (cx + outerR * cos).toFixed(2);
+          const y2 = (cy + outerR * sin).toFixed(2);
+
+          ticksSvg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${strokeWidth}" stroke-opacity="${opacity}" />`;
+
+          if (isThirty) {
+            const labelR = outerR + 17;
+            const lx = (cx + labelR * cos).toFixed(2);
+            const ly = (cy + labelR * sin).toFixed(2);
+            const numText = deg === 0 ? '0' : String(deg / 10);
+            const isCardinal = deg % 90 === 0;
+            const fontSize = isCardinal ? 16 : 13.5;
+            const fontWeight = isCardinal ? 800 : 700;
+
+            labelsSvg += `
+              <g transform="translate(${lx}, ${ly}) rotate(${deg})">
+                <text x="0" y="0" text-anchor="middle" dominant-baseline="central"
+                  fill="${color}" font-family="'JetBrains Mono', monospace"
+                  font-size="${fontSize}" font-weight="${fontWeight}"
+                  stroke="#ffffff" stroke-width="3.5" paint-order="stroke">
+                  ${numText}
+                </text>
+              </g>
+            `;
+          }
+        }
+
+        // 磁北（0°M）指示矢印 & 十字基準線
+        const magNorthArrow = `
+          <polygon points="${cx},${cy - outerR - 31} ${cx - 6},${cy - outerR - 17} ${cx + 6},${cy - outerR - 17}" fill="${color}" />
+          <line x1="${cx}" y1="${cy - 44}" x2="${cx}" y2="${cy - innerR}" stroke="${color}" stroke-width="1.4" stroke-dasharray="5,5" stroke-opacity="0.7" />
+          <line x1="${cx}" y1="${cy + 44}" x2="${cx}" y2="${cy + innerR}" stroke="${color}" stroke-width="1.1" stroke-dasharray="4,6" stroke-opacity="0.45" />
+          <line x1="${cx - innerR}" y1="${cy}" x2="${cx - 44}" y2="${cy}" stroke="${color}" stroke-width="1.1" stroke-dasharray="4,6" stroke-opacity="0.45" />
+          <line x1="${cx + 44}" y1="${cy}" x2="${cx + innerR}" y2="${cy}" stroke="${color}" stroke-width="1.1" stroke-dasharray="4,6" stroke-opacity="0.45" />
+        `;
+
+        // VAR 7°W 回転グループ（磁北 = 真北から反時計回りに7° = -7°）
+        return `
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="100%" height="100%" style="overflow:visible; pointer-events:none;">
+            <g transform="rotate(${-MAG_VAR_WEST}, ${cx}, ${cy})">
+              <circle cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.82" />
+              <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="none" stroke="${color}" stroke-width="0.9" stroke-dasharray="3,4" stroke-opacity="0.4" />
+              ${magNorthArrow}
+              ${ticksSvg}
+              ${labelsSvg}
+            </g>
+          </svg>
+        `;
+      }
+
+      function renderCompassRoses() {
+        layers.compassRoses.clearLayers();
+        if (!state.showCompassRose) return;
+
+        Object.values(NAVAIDS).forEach((nav) => {
+          // 3.5NM の外周リングが SVG viewBox (radius 236 / 300) に一致するようバウンディングボックスを算出
+          const scaleFactor = 300 / 236;
+          const boundNm = COMPASS_ROSE_RADIUS_NM * scaleFactor;
+
+          const north = computeDestinationPoint(nav.lat, nav.lon, 0, boundNm);
+          const south = computeDestinationPoint(nav.lat, nav.lon, 180, boundNm);
+          const east = computeDestinationPoint(nav.lat, nav.lon, 90, boundNm);
+          const west = computeDestinationPoint(nav.lat, nav.lon, 270, boundNm);
+
+          const bounds = L.latLngBounds(
+            [south.lat, west.lon],
+            [north.lat, east.lon]
+          );
+
+          const parser = new DOMParser();
+          const svgDoc = parser.parseFromString(
+            buildCompassRoseSvgString(nav.ident, nav.roseColor),
+            'image/svg+xml'
+          );
+          const svgElement = svgDoc.documentElement;
+
+          L.svgOverlay(svgElement, bounds, {
+            interactive: false,
+            className: 'compass-rose-overlay',
+            zIndex: 250
+          }).addTo(layers.compassRoses);
+        });
+      }
+
+      // ==========================================
+      // 5. 航空チャートSVGアイコン生成関数
+      // ==========================================
+      function createAirportOnlyIcon(apt, offsetMode) {
+        const color = apt.color;
+        const labelHtml =
+          offsetMode === 'bottom-right'
+            ? `<div class="absolute left-[26px] top-[20px] whitespace-nowrap font-mono-aviation text-[11px] font-bold tracking-tight chart-label-shadow" style="color:${color};">${apt.icao}</div>`
+            : `<div class="absolute left-1/2 -translate-x-1/2 top-[30px] whitespace-nowrap font-mono-aviation text-[11px] font-bold tracking-tight chart-label-shadow" style="color:${color};">${apt.icao}</div>`;
+
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+          html: `
+            <div class="relative w-8 h-8 flex items-center justify-center cursor-pointer group">
+              <svg class="w-7 h-7 transition-transform group-hover:scale-110" viewBox="0 0 32 32" fill="none">
+                <circle cx="16" cy="16" r="10" fill="#ffffff" stroke="${color}" stroke-width="2.4" />
+                <line x1="16" y1="2" x2="16" y2="6" stroke="${color}" stroke-width="2.4" />
+                <line x1="16" y1="26" x2="16" y2="30" stroke="${color}" stroke-width="2.4" />
+                <line x1="2" y1="16" x2="6" y2="16" stroke="${color}" stroke-width="2.4" />
+                <line x1="26" y1="16" x2="30" y2="16" stroke="${color}" stroke-width="2.4" />
+                <line x1="9" y1="18" x2="23" y2="14" stroke="${color}" stroke-width="2.6" stroke-linecap="round" />
+              </svg>
+              ${labelHtml}
+            </div>
+          `
+        });
+      }
+
+      function createVorDmeIcon(nav, offsetMode) {
+        const color = '#1d4ed8';
+        const labelHtml =
+          offsetMode === 'top-left'
+            ? `<div class="absolute right-[24px] bottom-[22px] whitespace-nowrap font-mono-aviation text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/95 border border-blue-700 text-blue-800 shadow-sm">${nav.ident} ${nav.shortFreq}</div>`
+            : `<div class="absolute left-1/2 -translate-x-1/2 top-[30px] whitespace-nowrap font-mono-aviation text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/95 border border-blue-700 text-blue-800 shadow-sm">${nav.ident} ${nav.shortFreq}</div>`;
+
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [30, 30],
+          iconAnchor: [15, 15],
+          html: `
+            <div class="relative w-[30px] h-[30px] flex items-center justify-center cursor-pointer group">
+              <svg class="w-7 h-7 transition-transform group-hover:scale-110" viewBox="0 0 32 32" fill="none">
+                <rect x="4" y="6" width="24" height="20" fill="#ffffff" stroke="${color}" stroke-width="2" />
+                <polygon points="16,6 25,11 25,21 16,26 7,21 7,11" fill="#eff6ff" stroke="${color}" stroke-width="1.8" />
+                <circle cx="16" cy="16" r="2.3" fill="${color}" />
+              </svg>
+              ${labelHtml}
+            </div>
+          `
+        });
+      }
+
+      function createAirportVorDmeCombinedIcon(apt, nav) {
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [36, 36],
+          iconAnchor: [18, 18],
+          html: `
+            <div class="relative w-9 h-9 flex items-center justify-center cursor-pointer group">
+              <svg class="w-8 h-8 transition-transform group-hover:scale-110" viewBox="0 0 36 36" fill="none">
+                <rect x="4" y="6" width="28" height="24" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.8" />
+                <polygon points="18,6 28,12 28,24 18,30 8,24 8,12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6" />
+                <circle cx="18" cy="18" r="7.5" fill="#ffffff" stroke="${apt.color}" stroke-width="2" />
+                <line x1="12" y1="19.5" x2="24" y2="16.5" stroke="${apt.color}" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+              <div class="absolute left-1/2 -translate-x-1/2 top-[34px] whitespace-nowrap font-mono-aviation text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/95 border border-sky-700 text-sky-900 shadow-sm">
+                ${apt.icao} / ${nav.ident} ${nav.shortFreq}
+              </div>
+            </div>
+          `
+        });
+      }
+
+      function createAirportTacanCombinedIcon(apt, nav) {
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [38, 38],
+          iconAnchor: [19, 19],
+          html: `
+            <div class="relative w-[38px] h-[38px] flex items-center justify-center cursor-pointer group">
+              <svg class="w-9 h-9 transition-transform group-hover:scale-110" viewBox="0 0 40 40" fill="none">
+                <path d="M15.5,4.5 L24.5,4.5 L24.5,11.5 L31.2,15.4 L35.2,22.3 L30.7,30.1 L23.9,26.2 L16.1,26.2 L9.3,30.1 L4.8,22.3 L8.8,15.4 L15.5,11.5 Z"
+                  fill="#ffffff" stroke="#be123c" stroke-width="2" stroke-linejoin="round" />
+                <circle cx="20" cy="19" r="7.2" fill="#fff1f2" stroke="#be123c" stroke-width="1.8" />
+                <line x1="14.5" y1="18.2" x2="25.5" y2="19.8" stroke="#be123c" stroke-width="2.2" stroke-linecap="round" />
+                <circle cx="20" cy="19" r="1.6" fill="#be123c" />
+              </svg>
+              <div class="absolute left-1/2 -translate-x-1/2 top-[36px] whitespace-nowrap font-mono-aviation text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/95 border border-rose-700 text-rose-900 shadow-sm">
+                ${apt.icao} / ${nav.ident} ${nav.shortFreq}
+              </div>
+            </div>
+          `
+        });
+      }
+
+      function createVrpIcon(vrp) {
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12],
+          html: `
+            <div class="relative w-6 h-6 flex items-center justify-center cursor-pointer group">
+              <svg class="w-5 h-5 transition-transform group-hover:scale-115" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="8.5" fill="#ffffff" stroke="#0f172a" stroke-width="2" />
+                <circle cx="12" cy="12" r="4.2" fill="#0f172a" />
+              </svg>
+              <div class="absolute left-[22px] top-1/2 -translate-y-1/2 whitespace-nowrap font-mono-aviation text-[11px] font-bold text-slate-900 underline decoration-slate-800 decoration-1 underline-offset-2 chart-label-shadow">
+                ${vrp.callSign}
+              </div>
+            </div>
+          `
+        });
+      }
+
+      function createMountainIcon(mtn) {
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [22, 22],
+          iconAnchor: [11, 13],
+          html: `
+            <div class="relative w-[22px] h-[22px] flex items-center justify-center cursor-pointer group">
+              <svg class="w-5 h-5 transition-transform group-hover:scale-115" viewBox="0 0 24 24" fill="none">
+                <polygon points="12,4 21,19 3,19" fill="#fef3c7" stroke="#78350f" stroke-width="2" stroke-linejoin="round" />
+                <circle cx="12" cy="14.5" r="1.8" fill="#78350f" />
+              </svg>
+              <div class="absolute left-1/2 -translate-x-1/2 top-[19px] whitespace-nowrap text-center leading-tight chart-label-shadow">
+                <div class="text-[10px] font-bold text-amber-950">${mtn.name}</div>
+                <div class="font-mono-aviation text-[9px] font-semibold text-amber-900">${formatNumber(mtn.elevFt)}FT (${formatNumber(mtn.elevM)}m)</div>
+              </div>
+            </div>
+          `
+        });
+      }
+
+      function createObstacleIcon(obs) {
+        const svgInner = obs.isGroup
+          ? `
+            <path d="M3,20 L8.5,8 L13.5,20 M10.5,20 L15.5,8 L21,20" stroke="#9d174d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="8.5" cy="5.2" r="1.5" fill="#be123c" />
+            <circle cx="15.5" cy="5.2" r="1.5" fill="#be123c" />
+            <circle cx="12" cy="18.5" r="1.4" fill="#9d174d" />
+          `
+          : `
+            <path d="M5,20 L12,7 L19,20" stroke="#9d174d" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="12" cy="4.2" r="1.7" fill="#be123c" />
+            <line x1="8.5" y1="2.5" x2="10" y2="3.5" stroke="#be123c" stroke-width="1.3" />
+            <line x1="15.5" y1="2.5" x2="14" y2="3.5" stroke="#be123c" stroke-width="1.3" />
+            <circle cx="12" cy="18.2" r="1.5" fill="#9d174d" />
+          `;
+
+        return L.divIcon({
+          className: 'leaflet-div-icon',
+          iconSize: [24, 24],
+          iconAnchor: [12, 16],
+          html: `
+            <div class="relative w-6 h-6 flex items-center justify-center cursor-pointer group">
+              <svg class="w-5 h-5 transition-transform group-hover:scale-115" viewBox="0 0 24 24" fill="none">
+                ${svgInner}
+              </svg>
+              <div class="absolute left-[22px] top-1/2 -translate-y-1/2 whitespace-nowrap leading-tight chart-label-shadow">
+                <div class="text-[10px] font-bold text-pink-950">${obs.name}</div>
+                <div class="font-mono-aviation text-[9px] font-semibold text-pink-900">${formatNumber(obs.amslFt)}FT (${formatNumber(obs.amslM)}m)</div>
+              </div>
+            </div>
+          `
+        });
+      }
+
+      // ==========================================
+      // 6. トラフィックパターン & Departure 計算・描画
+      // ==========================================
+      function computeTrafficPatternAndDepartures(apt, rwyObj, direction) {
+        const trueHdg = rwyObj.trueHdg;
+        const oppTrueHdg = (trueHdg + 180) % 360;
+        const turnSign = direction === 'RIGHT' ? 1 : -1;
+        const crosswindTrueHdg = (trueHdg + turnSign * 90 + 360) % 360;
+        const oppCrosswindTrueHdg = (crosswindTrueHdg + 180) % 360;
+
+        const halfRwyNm = apt.rwyLengthNm / 2;
+        const upwindLegNm = 1.6;
+        const downwindOffsetNm = 1.2;
+        const baseLegOffsetNm = 1.6;
+
+        // 滑走路入口(THR)と出発端(DER)
+        const thrPt = computeDestinationPoint(apt.lat, apt.lon, oppTrueHdg, halfRwyNm);
+        const derPt = computeDestinationPoint(apt.lat, apt.lon, trueHdg, halfRwyNm);
+
+        // 矩形トラフィックパターン 4頂点
+        const c1 = computeDestinationPoint(derPt.lat, derPt.lon, trueHdg, upwindLegNm); // Upwind端
+        const c2 = computeDestinationPoint(c1.lat, c1.lon, crosswindTrueHdg, downwindOffsetNm); // Crosswind -> Downwind開始
+        const c3 = computeDestinationPoint(thrPt.lat, thrPt.lon, oppTrueHdg, baseLegOffsetNm);
+        const c4 = computeDestinationPoint(c3.lat, c3.lon, crosswindTrueHdg, downwindOffsetNm); // Downwind -> Base開始
+
+        const patternLoop = [
+          [thrPt.lat, thrPt.lon],
+          [derPt.lat, derPt.lon],
+          [c1.lat, c1.lon],
+          [c2.lat, c2.lon],
+          [c4.lat, c4.lon],
+          [c3.lat, c3.lon],
+          [thrPt.lat, thrPt.lon]
+        ];
+
+        // 進行方向矢印用セグメント
+        const patternSegments = [
+          { from: derPt, to: c1, hdg: trueHdg },
+          { from: c1, to: c2, hdg: crosswindTrueHdg },
+          { from: c2, to: c4, hdg: oppTrueHdg },
+          { from: c4, to: c3, hdg: oppCrosswindTrueHdg },
+          { from: c3, to: thrPt, hdg: trueHdg }
+        ];
+
+        // 3種類の Departure コース & 離脱ポイント
+        const depDistanceNm = 3.2;
+
+        // 1. Left Turn Departure (滑走路方位 - 90°)
+        const leftTurnTrue = (trueHdg - 90 + 360) % 360;
+        const leftTurnMag = (rwyObj.magHdg - 90 + 360) % 360;
+        const leftTurnStart = computeDestinationPoint(derPt.lat, derPt.lon, trueHdg, 0.9);
+        const leftTurnPt = computeDestinationPoint(leftTurnStart.lat, leftTurnStart.lon, leftTurnTrue, depDistanceNm);
+
+        // 2. Right Turn Departure (滑走路方位 + 90°)
+        const rightTurnTrue = (trueHdg + 90) % 360;
+        const rightTurnMag = (rwyObj.magHdg + 90) % 360;
+        const rightTurnStart = computeDestinationPoint(derPt.lat, derPt.lon, trueHdg, 0.9);
+        const rightTurnPt = computeDestinationPoint(rightTurnStart.lat, rightTurnStart.lon, rightTurnTrue, depDistanceNm);
+
+        // 3. Downwind Departure (ダウンウィンド中間〜延長方向へ離脱)
+        const downwindMid = {
+          lat: (c2.lat + c4.lat) / 2,
+          lon: (c2.lon + c4.lon) / 2
+        };
+        const downwindDepTrue = (oppTrueHdg + turnSign * 30 + 360) % 360;
+        const downwindDepMag = (downwindDepTrue + MAG_VAR_WEST + 360) % 360;
+        const downwindDepPt = computeDestinationPoint(downwindMid.lat, downwindMid.lon, downwindDepTrue, depDistanceNm);
+
+        const departures = [
+          {
+            id: 'LEFT_TURN',
+            shortCode: 'L-DEP',
+            title: 'Left Turn Departure',
+            jpTitle: 'レフトターン・ディパーチャー',
+            badgeColor: '#0284c7',
+            path: [
+              [derPt.lat, derPt.lon],
+              [leftTurnStart.lat, leftTurnStart.lon],
+              [leftTurnPt.lat, leftTurnPt.lon]
+            ],
+            lat: leftTurnPt.lat,
+            lon: leftTurnPt.lon,
+            magHdg: leftTurnMag,
+            trueHdg: leftTurnTrue,
+            remarks: `${apt.icao} ${rwyObj.label} 離陸後、左旋回 (${padHeading(leftTurnMag)}°M) にて離脱するポイント`
+          },
+          {
+            id: 'RIGHT_TURN',
+            shortCode: 'R-DEP',
+            title: 'Right Turn Departure',
+            jpTitle: 'ライトターン・ディパーチャー',
+            badgeColor: '#059669',
+            path: [
+              [derPt.lat, derPt.lon],
+              [rightTurnStart.lat, rightTurnStart.lon],
+              [rightTurnPt.lat, rightTurnPt.lon]
+            ],
+            lat: rightTurnPt.lat,
+            lon: rightTurnPt.lon,
+            magHdg: rightTurnMag,
+            trueHdg: rightTurnTrue,
+            remarks: `${apt.icao} ${rwyObj.label} 離陸後、右旋回 (${padHeading(rightTurnMag)}°M) にて離脱するポイント`
+          },
+          {
+            id: 'DOWNWIND',
+            shortCode: 'DW-DEP',
+            title: 'Downwind Departure',
+            jpTitle: 'ダウンウィンド・ディパーチャー',
+            badgeColor: '#7c3aed',
+            path: [
+              [c2.lat, c2.lon],
+              [downwindMid.lat, downwindMid.lon],
+              [downwindDepPt.lat, downwindDepPt.lon]
+            ],
+            lat: downwindDepPt.lat,
+            lon: downwindDepPt.lon,
+            magHdg: downwindDepMag,
+            trueHdg: downwindDepTrue,
+            remarks: `${apt.icao} ${rwyObj.label} (${direction === 'RIGHT' ? 'Right' : 'Left'} Traffic) ダウンウィンド経由で離脱するポイント`
+          }
+        ];
+
+        return {
+          apt,
+          rwyObj,
+          direction,
+          patternLoop,
+          patternSegments,
+          departures
+        };
+      }
+
+      function renderTrafficPatternLayer() {
+        layers.trafficPattern.clearLayers();
+        if (!state.activePattern) return;
+
+        const { airportId, rwyId, direction } = state.activePattern;
+        const apt = AIRPORTS[airportId];
+        if (!apt) return;
+        const rwyObj = apt.runways.find((r) => r.id === rwyId) || apt.runways[0];
+        const computed = computeTrafficPatternAndDepartures(apt, rwyObj, direction);
+
+        // 1. 場周経路（Traffic Pattern）破線ポリライン
+        L.polyline(computed.patternLoop, {
+          color: '#ffffff',
+          weight: 5,
+          opacity: 0.9,
+          interactive: false
+        }).addTo(layers.trafficPattern);
+
+        L.polyline(computed.patternLoop, {
+          color: '#0f172a',
+          weight: 2.3,
+          opacity: 0.9,
+          dashArray: '8, 5',
+          interactive: false
+        }).addTo(layers.trafficPattern);
+
+        // 各レグの進行方向矢印
+        computed.patternSegments.forEach((seg) => {
+          const midLat = (seg.from.lat + seg.to.lat) / 2;
+          const midLon = (seg.from.lon + seg.to.lon) / 2;
+          L.marker([midLat, midLon], {
+            icon: L.divIcon({
+              className: 'leaflet-div-icon',
+              iconSize: [18, 18],
+              iconAnchor: [9, 9],
+              html: `
+                <div class="w-[18px] h-[18px] flex items-center justify-center" style="transform: rotate(${seg.hdg}deg);">
+                  <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none">
+                    <polygon points="8,2 13,13 8,10.5 3,13" fill="#0f172a" stroke="#ffffff" stroke-width="1" />
+                  </svg>
+                </div>
+              `
+            }),
+            interactive: false,
+            zIndexOffset: 540
+          }).addTo(layers.trafficPattern);
+        });
+
+        // 2. 3つの Departure 経路とクリック可能な離脱ポイントマーカー
+        computed.departures.forEach((dep) => {
+          L.polyline(dep.path, {
+            color: dep.badgeColor,
+            weight: 2.4,
+            opacity: 0.85,
+            dashArray: '4, 4',
+            interactive: false
+          }).addTo(layers.trafficPattern);
+
+          const depMarker = L.marker([dep.lat, dep.lon], {
+            icon: L.divIcon({
+              className: 'leaflet-div-icon',
+              iconSize: [26, 26],
+              iconAnchor: [13, 13],
+              html: `
+                <div class="relative w-[26px] h-[26px] flex items-center justify-center cursor-pointer group">
+                  <svg class="w-6 h-6 transition-transform group-hover:scale-115" viewBox="0 0 24 24" fill="none">
+                    <polygon points="12,2 22,12 12,22 2,12" fill="#ffffff" stroke="${dep.badgeColor}" stroke-width="2.4" />
+                    <circle cx="12" cy="12" r="3" fill="${dep.badgeColor}" />
+                  </svg>
+                  <div class="absolute left-[24px] top-1/2 -translate-y-1/2 whitespace-nowrap font-mono-aviation text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/95 border shadow-sm"
+                    style="border-color:${dep.badgeColor}; color:${dep.badgeColor};">
+                    ${rwyObj.id} ${dep.shortCode}
+                  </div>
+                </div>
+              `
+            }),
+            zIndexOffset: 650
+          });
+
+          depMarker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectDeparturePoint(apt, rwyObj, direction, dep);
+          });
+
+          depMarker.addTo(layers.trafficPattern);
+        });
+      }
+
+      // ==========================================
+      // 7. マップ初期化およびレイヤー描画
+      // ==========================================
+      function initMap() {
+        const centerLat = (AIRPORTS.RJFM.lat + AIRPORTS.RJFN.lat) / 2;
+        const centerLon = (AIRPORTS.RJFM.lon + AIRPORTS.RJFN.lon) / 2;
+
+        map = L.map('map', {
+          center: [centerLat, centerLon],
+          zoom: 11,
+          zoomControl: true
+        });
+
+        L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+          attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a>',
+          maxZoom: 18,
+          className: 'gsi-mono-tiles'
+        }).addTo(map);
+
+        layers.rings = L.layerGroup().addTo(map);
+        layers.compassRoses = L.layerGroup().addTo(map);
+        layers.trafficPattern = L.layerGroup().addTo(map);
+        layers.obstacles = L.layerGroup().addTo(map);
+        layers.vrp = L.layerGroup().addTo(map);
+        layers.airportsAndNavaids = L.layerGroup().addTo(map);
+        layers.selectionHighlight = L.layerGroup().addTo(map);
+        layers.routeLine = L.layerGroup().addTo(map);
+        layers.routeMarkers = L.layerGroup().addTo(map);
+
+        renderAirportRings();
+        renderCompassRoses();
+        renderTrafficPatternLayer();
+        renderAirportsAndNavaids();
+        renderVisualReps();
+        renderMountainsAndObstacles();
+        renderFlightPlan();
+
+        map.on('mousemove', (e) => {
+          const el = document.getElementById('cursor-coords-display');
+          if (el) {
+            el.textContent = `${formatDMS(e.latlng.lat, true)} ${formatDMS(e.latlng.lng, false)}`;
+          }
+        });
+
+        map.on('zoomend', () => {
+          const z = map.getZoom();
+          const zEl = document.getElementById('zoom-level-display');
+          if (zEl) zEl.textContent = `Z: ${z}`;
+          renderAirportsAndNavaids();
+        });
+
+        map.on('click', (e) => {
+          inspectCustomLocation(e.latlng.lat, e.latlng.lng);
+        });
+      }
+
+      // 5NM圏（点線サークルのみ・文字なし）
+      function renderAirportRings() {
+        layers.rings.clearLayers();
+        if (!state.showRings) return;
+
+        Object.values(AIRPORTS).forEach((apt) => {
+          L.circle([apt.lat, apt.lon], {
+            radius: FIVE_NM_METERS,
+            color: apt.ringColor,
+            weight: 2,
+            opacity: 0.85,
+            dashArray: '7, 6',
+            fillColor: apt.ringColor,
+            fillOpacity: 0.03,
+            interactive: false
+          }).addTo(layers.rings);
+        });
+      }
+
+      // 空港 & 併設NAVAID（ズームレベル連動の合体／分離表示）
+      function renderAirportsAndNavaids() {
+        layers.airportsAndNavaids.clearLayers();
+        const zoom = map ? map.getZoom() : 11;
+
+        // 1. 宮崎空港 (RJFM) & 宮崎 VOR/DME (MZE)
+        const rjfm = AIRPORTS.RJFM;
+        const mze = NAVAIDS.MZE;
+
+        if (!state.showNavaids) {
+          const m = L.marker([rjfm.lat, rjfm.lon], {
+            icon: createAirportOnlyIcon(rjfm, 'center'),
+            zIndexOffset: 700
+          });
+          m.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectAirport(rjfm, false);
+          });
+          m.addTo(layers.airportsAndNavaids);
+        } else if (zoom < 13) {
+          const m = L.marker([rjfm.lat, rjfm.lon], {
+            icon: createAirportVorDmeCombinedIcon(rjfm, mze),
+            zIndexOffset: 720
+          });
+          m.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectAirport(rjfm, true);
+          });
+          m.addTo(layers.airportsAndNavaids);
+        } else {
+          const aptMarker = L.marker([rjfm.lat, rjfm.lon], {
+            icon: createAirportOnlyIcon(rjfm, 'bottom-right'),
+            zIndexOffset: 710
+          });
+          aptMarker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectAirport(rjfm, false);
+          });
+          aptMarker.addTo(layers.airportsAndNavaids);
+
+          const navMarker = L.marker([mze.lat, mze.lon], {
+            icon: createVorDmeIcon(mze, 'top-left'),
+            zIndexOffset: 730
+          });
+          navMarker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectNavaid(mze);
+          });
+          navMarker.addTo(layers.airportsAndNavaids);
+        }
+
+        // 2. 新田原基地 (RJFN) & 新田原 TACAN (NHT)
+        const rjfn = AIRPORTS.RJFN;
+        const nht = NAVAIDS.NHT;
+
+        if (!state.showNavaids) {
+          const m = L.marker([rjfn.lat, rjfn.lon], {
+            icon: createAirportOnlyIcon(rjfn, 'center'),
+            zIndexOffset: 700
+          });
+          m.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectAirport(rjfn, false);
+          });
+          m.addTo(layers.airportsAndNavaids);
+        } else {
+          const m = L.marker([rjfn.lat, rjfn.lon], {
+            icon: createAirportTacanCombinedIcon(rjfn, nht),
+            zIndexOffset: 720
+          });
+          m.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectAirport(rjfn, true);
+          });
+          m.addTo(layers.airportsAndNavaids);
+        }
+      }
+
+      // AIP RJFM Visual Reporting Points (7地点)
+      function renderVisualReps() {
+        layers.vrp.clearLayers();
+        if (!state.showVrp) return;
+
+        VISUAL_REPS.forEach((vrp) => {
+          const marker = L.marker([vrp.lat, vrp.lon], {
+            icon: createVrpIcon(vrp),
+            zIndexOffset: 600
+          });
+          marker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectVisualRep(vrp);
+          });
+          marker.addTo(layers.vrp);
+        });
+      }
+
+      // 周辺山岳・航空障害物
+      function renderMountainsAndObstacles() {
+        layers.obstacles.clearLayers();
+        if (!state.showObstacles) return;
+
+        MOUNTAINS.forEach((mtn) => {
+          const marker = L.marker([mtn.lat, mtn.lon], {
+            icon: createMountainIcon(mtn),
+            zIndexOffset: 450
+          });
+          marker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectMountain(mtn);
+          });
+          marker.addTo(layers.obstacles);
+        });
+
+        OBSTACLES.forEach((obs) => {
+          const marker = L.marker([obs.lat, obs.lon], {
+            icon: createObstacleIcon(obs),
+            zIndexOffset: 480
+          });
+          marker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            inspectObstacle(obs);
+          });
+          marker.addTo(layers.obstacles);
+        });
+      }
+
+      // ==========================================
+      // 8. ポイント詳細表示（吹き出しなし・右下カードのみ）
+      // ==========================================
+      function highlightSelectedLocation(lat, lon, color) {
+        layers.selectionHighlight.clearLayers();
+
+        L.circleMarker([lat, lon], {
+          radius: 15,
+          color: color,
+          weight: 2.5,
+          opacity: 0.95,
+          fillColor: color,
+          fillOpacity: 0.14,
+          interactive: false
+        }).addTo(layers.selectionHighlight);
+
+        L.circleMarker([lat, lon], {
+          radius: 4,
+          color: '#ffffff',
+          weight: 1.5,
+          fillColor: color,
+          fillOpacity: 1,
+          interactive: false
+        }).addTo(layers.selectionHighlight);
+      }
+
+      function hideDetailSwitcher() {
+        const switcherEl = document.getElementById('detail-switcher');
+        if (switcherEl) {
+          switcherEl.classList.add('hidden');
+          switcherEl.innerHTML = '';
+        }
+      }
+
+      function hideAirportPatternControls() {
+        const ctrlEl = document.getElementById('airport-pattern-controls');
+        if (ctrlEl) {
+          ctrlEl.classList.add('hidden');
+          ctrlEl.innerHTML = '';
+        }
+      }
+
+      function openDetailCard(payload) {
+        state.selectedPoint = payload;
+        highlightSelectedLocation(payload.lat, payload.lon, payload.accentColor || '#0369a1');
+
+        const card = document.getElementById('point-detail-card');
+        const badge = document.getElementById('detail-type-badge');
+        const nameEl = document.getElementById('detail-name');
+        const subEl = document.getElementById('detail-subname');
+        const rowsEl = document.getElementById('detail-rows');
+
+        badge.textContent = payload.badgeText;
+        badge.className = `inline-block px-2 py-0.5 rounded text-[10px] font-mono-aviation font-bold mb-1 ${payload.badgeClass}`;
+        nameEl.textContent = payload.displayName;
+        subEl.textContent = payload.subName;
+
+        rowsEl.innerHTML = payload.rows
+          .map(
+            (r) => `
+            <div class="flex items-start justify-between gap-2">
+              <span class="text-slate-500 shrink-0">${r.label}</span>
+              <span class="font-mono-aviation font-semibold text-slate-800 text-right">${r.value}</span>
+            </div>
+          `
+          )
+          .join('');
+
+        card.classList.remove('hidden');
+      }
+
+      function closeDetailCard() {
+        state.selectedPoint = null;
+        layers.selectionHighlight.clearLayers();
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        const card = document.getElementById('point-detail-card');
+        if (card) card.classList.add('hidden');
+      }
+
+      function renderAirportPatternControls(apt) {
+        const ctrlEl = document.getElementById('airport-pattern-controls');
+        if (!ctrlEl) return;
+
+        // 対象空港が初めて開かれた場合はデフォルトのRWY・LEFTパターンをアクティブ化
+        if (!state.activePattern || state.activePattern.airportId !== apt.id) {
+          state.activePattern = {
+            airportId: apt.id,
+            rwyId: apt.runways[0].id,
+            direction: 'LEFT'
+          };
+          renderTrafficPatternLayer();
+        }
+
+        const currentRwyId = state.activePattern.rwyId;
+        const currentDir = state.activePattern.direction;
+        const rwyObj = apt.runways.find((r) => r.id === currentRwyId) || apt.runways[0];
+        const computed = computeTrafficPatternAndDepartures(apt, rwyObj, currentDir);
+
+        const rwyButtonsHtml = apt.runways
+          .map((r) => {
+            const active = r.id === currentRwyId;
+            return `
+              <button type="button" data-pat-rwy="${r.id}"
+                class="py-1 px-2 rounded text-[11px] font-mono-aviation font-bold border transition ${
+                  active
+                    ? 'bg-slate-800 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }">
+                ${r.label}
+              </button>
+            `;
+          })
+          .join('');
+
+        const dirButtonsHtml = [
+          { id: 'LEFT', label: 'Left Traffic' },
+          { id: 'RIGHT', label: 'Right Traffic' }
+        ]
+          .map((d) => {
+            const active = d.id === currentDir;
+            return `
+              <button type="button" data-pat-dir="${d.id}"
+                class="py-1 px-2 rounded text-[11px] font-semibold border transition ${
+                  active
+                    ? 'bg-sky-700 text-white border-sky-800'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }">
+                ${d.label}
+              </button>
+            `;
+          })
+          .join('');
+
+        const depButtonsHtml = computed.departures
+          .map(
+            (dep) => `
+            <button type="button" data-select-dep="${dep.id}"
+              class="w-full py-1.5 px-2.5 rounded-lg text-left text-[11px] font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-between transition">
+              <span class="flex items-center gap-1.5 truncate">
+                <span class="w-2.5 h-2.5 rounded-sm shrink-0" style="background-color:${dep.badgeColor};"></span>
+                <span class="text-slate-800 truncate">${dep.title}</span>
+              </span>
+              <span class="font-mono-aviation text-[10px] text-slate-500 shrink-0 ml-1">
+                ${padHeading(dep.magHdg)}°M →
+              </span>
+            </button>
+          `
+          )
+          .join('');
+
+        ctrlEl.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-bold text-slate-800">トラフィックパターン & DEPARTURE</span>
+            <button type="button" id="btn-clear-pattern"
+              class="text-[10px] font-semibold text-rose-600 hover:underline">
+              パターン消去
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            ${rwyButtonsHtml}
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            ${dirButtonsHtml}
+          </div>
+          <div class="space-y-1 pt-0.5">
+            <div class="text-[10px] font-semibold text-slate-500">Departure ポイントを選択して詳細表示:</div>
+            ${depButtonsHtml}
+          </div>
+        `;
+
+        ctrlEl.classList.remove('hidden');
+
+        ctrlEl.querySelectorAll('button[data-pat-rwy]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.activePattern.rwyId = btn.getAttribute('data-pat-rwy');
+            renderTrafficPatternLayer();
+            renderAirportPatternControls(apt);
+          });
+        });
+
+        ctrlEl.querySelectorAll('button[data-pat-dir]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.activePattern.direction = btn.getAttribute('data-pat-dir');
+            renderTrafficPatternLayer();
+            renderAirportPatternControls(apt);
+          });
+        });
+
+        ctrlEl.querySelectorAll('button[data-select-dep]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const depId = btn.getAttribute('data-select-dep');
+            const targetDep = computed.departures.find((d) => d.id === depId);
+            if (targetDep) {
+              inspectDeparturePoint(apt, rwyObj, currentDir, targetDep);
+            }
+          });
+        });
+
+        const clearPatBtn = document.getElementById('btn-clear-pattern');
+        if (clearPatBtn) {
+          clearPatBtn.addEventListener('click', () => {
+            state.activePattern = null;
+            renderTrafficPatternLayer();
+            hideAirportPatternControls();
+          });
+        }
+      }
+
+      function inspectDeparturePoint(apt, rwyObj, direction, dep) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+
+        openDetailCard({
+          planLabel: `${apt.icao} ${rwyObj.id} ${dep.title}`,
+          planSubLabel: `${dep.jpTitle} (${padHeading(dep.magHdg)}°M)`,
+          category: 'DEPARTURE',
+          lat: dep.lat,
+          lon: dep.lon,
+          draggable: false,
+          accentColor: dep.badgeColor,
+          badgeText: `${apt.icao} ${rwyObj.label} • DEPARTURE`,
+          badgeClass: 'bg-emerald-100 text-emerald-900',
+          displayName: `${dep.title} (${rwyObj.label})`,
+          subName: `${apt.name} • ${direction === 'RIGHT' ? 'Right Traffic' : 'Left Traffic'}`,
+          rows: [
+            { label: '離脱針路 (HDG)', value: `${padHeading(dep.magHdg)}°M (${padHeading(dep.trueHdg)}°T)` },
+            { label: '座標 (DMS)', value: `${formatDMS(dep.lat, true)} ${formatDMS(dep.lon, false)}` },
+            { label: '備考', value: dep.remarks }
+          ]
+        });
+      }
+
+      function inspectAirport(apt, withColocatedNavaid) {
+        const nav = NAVAIDS[apt.colocatedNavaidId];
+
+        const buildAirportPayload = () => ({
+          planLabel: apt.icao,
+          planSubLabel: apt.name,
+          category: 'AIRPORT',
+          lat: apt.lat,
+          lon: apt.lon,
+          draggable: false,
+          accentColor: apt.color,
+          badgeText: 'AIRPORT / ARP',
+          badgeClass: 'bg-sky-100 text-sky-800',
+          displayName: `${apt.icao} — ${apt.name}`,
+          subName: apt.enName,
+          rows: [
+            { label: '座標 (DMS)', value: `${formatDMS(apt.lat, true)} ${formatDMS(apt.lon, false)}` },
+            { label: '標高 (ELEV)', value: `${formatNumber(apt.elevFt)} FT (${apt.elevM} m)` },
+            { label: '滑走路', value: apt.runway },
+            { label: 'TOWER', value: apt.tower }
+          ]
+        });
+
+        const switcherEl = document.getElementById('detail-switcher');
+
+        if (withColocatedNavaid && nav) {
+          const buildNavaidPayload = () => ({
+            planLabel: `${nav.ident} (${nav.type})`,
+            planSubLabel: `${nav.name} ${nav.freq}`,
+            category: 'NAVAID',
+            lat: nav.lat,
+            lon: nav.lon,
+            draggable: false,
+            accentColor: '#1d4ed8',
+            badgeText: `NAVAID • ${nav.type}`,
+            badgeClass: 'bg-indigo-100 text-indigo-800',
+            displayName: `${nav.ident} — ${nav.name}`,
+            subName: `${nav.freq} (${nav.channel})`,
+            rows: [
+              { label: '座標 (DMS)', value: `${formatDMS(nav.lat, true)} ${formatDMS(nav.lon, false)}` },
+              { label: '周波数 / CH', value: `${nav.freq} / ${nav.channel}` },
+              { label: '標高 (ELEV)', value: `${formatNumber(nav.elevFt)} FT (${nav.elevM} m)` },
+              { label: '備考', value: nav.remarks }
+            ]
+          });
+
+          const renderSwitchTabs = (activeTab) => {
+            switcherEl.classList.remove('hidden');
+            switcherEl.innerHTML = `
+              <button type="button" data-switch-tab="airport"
+                class="py-1.5 px-2 rounded-md text-[11px] font-bold transition truncate ${
+                  activeTab === 'airport'
+                    ? 'bg-white text-sky-800 shadow-sm border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }">
+                ${apt.name} (${apt.icao})
+              </button>
+              <button type="button" data-switch-tab="navaid"
+                class="py-1.5 px-2 rounded-md text-[11px] font-bold transition truncate ${
+                  activeTab === 'navaid'
+                    ? 'bg-white text-indigo-800 shadow-sm border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }">
+                ${nav.name.replace(' ', '')} (${nav.ident})
+              </button>
+            `;
+
+            switcherEl.querySelectorAll('button[data-switch-tab]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const target = btn.getAttribute('data-switch-tab');
+                renderSwitchTabs(target);
+                if (target === 'airport') {
+                  openDetailCard(buildAirportPayload());
+                  renderAirportPatternControls(apt);
+                } else {
+                  hideAirportPatternControls();
+                  openDetailCard(buildNavaidPayload());
+                }
+              });
+            });
+          };
+
+          renderSwitchTabs('airport');
+          openDetailCard(buildAirportPayload());
+          renderAirportPatternControls(apt);
+        } else {
+          hideDetailSwitcher();
+          openDetailCard(buildAirportPayload());
+          renderAirportPatternControls(apt);
+        }
+      }
+
+      function inspectNavaid(nav) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        openDetailCard({
+          planLabel: `${nav.ident} (${nav.type})`,
+          planSubLabel: `${nav.name} ${nav.freq}`,
+          category: 'NAVAID',
+          lat: nav.lat,
+          lon: nav.lon,
+          draggable: false,
+          accentColor: '#1d4ed8',
+          badgeText: `NAVAID • ${nav.type}`,
+          badgeClass: 'bg-indigo-100 text-indigo-800',
+          displayName: `${nav.ident} — ${nav.name}`,
+          subName: `${nav.freq} (${nav.channel})`,
+          rows: [
+            { label: '座標 (DMS)', value: `${formatDMS(nav.lat, true)} ${formatDMS(nav.lon, false)}` },
+            { label: '周波数 / CH', value: `${nav.freq} / ${nav.channel}` },
+            { label: '標高 (ELEV)', value: `${formatNumber(nav.elevFt)} FT (${nav.elevM} m)` },
+            { label: '備考', value: nav.remarks }
+          ]
+        });
+      }
+
+      function inspectVisualRep(vrp) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        const magBrg = (vrp.brgTrue + MAG_VAR_WEST) % 360;
+        openDetailCard({
+          planLabel: vrp.callSign,
+          planSubLabel: `Visual REP (${vrp.jpName})`,
+          category: 'VRP',
+          lat: vrp.lat,
+          lon: vrp.lon,
+          draggable: false,
+          accentColor: '#0f172a',
+          badgeText: 'VISUAL REPORTING POINT',
+          badgeClass: 'bg-slate-800 text-white',
+          displayName: `${vrp.callSign} (${vrp.jpName})`,
+          subName: 'AIP JAPAN RJFM Visual REP',
+          rows: [
+            { label: 'RJFM ARPから', value: `${padHeading(vrp.brgTrue)}°T (${padHeading(magBrg)}°M) / ${vrp.distNm.toFixed(1)} NM` },
+            { label: '座標 (DMS)', value: `${formatDMS(vrp.lat, true)} ${formatDMS(vrp.lon, false)}` },
+            { label: '目標物', value: vrp.remarks }
+          ]
+        });
+      }
+
+      function inspectMountain(mtn) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        const fromRjfm = computeLegMetrics(AIRPORTS.RJFM.lat, AIRPORTS.RJFM.lon, mtn.lat, mtn.lon);
+        openDetailCard({
+          planLabel: `${mtn.name} (${formatNumber(mtn.elevFt)}FT)`,
+          planSubLabel: `標高 ${formatNumber(mtn.elevM)} m`,
+          category: 'MOUNTAIN',
+          lat: mtn.lat,
+          lon: mtn.lon,
+          draggable: false,
+          accentColor: '#78350f',
+          badgeText: 'MOUNTAIN / SPOT ELEVATION',
+          badgeClass: 'bg-amber-100 text-amber-900',
+          displayName: `${mtn.name} (${mtn.enName})`,
+          subName: '山岳・最高標高点',
+          rows: [
+            { label: '海抜標高 (AMSL)', value: `${formatNumber(mtn.elevFt)} FT / ${formatNumber(mtn.elevM)} m` },
+            { label: '座標 (DMS)', value: `${formatDMS(mtn.lat, true)} ${formatDMS(mtn.lon, false)}` },
+            { label: 'RJFMから', value: `${padHeading(fromRjfm.magDeg)}°M / ${fromRjfm.distNm.toFixed(1)} NM` },
+            { label: '備考', value: mtn.remarks }
+          ]
+        });
+      }
+
+      function inspectObstacle(obs) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        const aglText =
+          obs.aglFt !== null && obs.aglM !== null
+            ? `${formatNumber(obs.aglFt)} FT / ${formatNumber(obs.aglM)} m AGL`
+            : 'グループ鉄塔（山頂設置）';
+
+        openDetailCard({
+          planLabel: `${obs.name} (${formatNumber(obs.amslFt)}FT)`,
+          planSubLabel: `航空障害物 ${formatNumber(obs.amslM)} m AMSL`,
+          category: 'OBSTACLE',
+          lat: obs.lat,
+          lon: obs.lon,
+          draggable: false,
+          accentColor: '#9d174d',
+          badgeText: obs.isGroup ? 'GROUP OBSTACLE (航空障害物群)' : 'OBSTACLE (航空障害物)',
+          badgeClass: 'bg-pink-100 text-pink-900',
+          displayName: obs.name,
+          subName: obs.enName,
+          rows: [
+            { label: '頂部標高 (AMSL)', value: `${formatNumber(obs.amslFt)} FT / ${formatNumber(obs.amslM)} m` },
+            { label: '地上高 (AGL)', value: aglText },
+            { label: '座標 (DMS)', value: `${formatDMS(obs.lat, true)} ${formatDMS(obs.lon, false)}` },
+            { label: '備考', value: obs.remarks }
+          ]
+        });
+      }
+
+      function inspectCustomLocation(lat, lon) {
+        hideDetailSwitcher();
+        hideAirportPatternControls();
+        const fromRjfm = computeLegMetrics(AIRPORTS.RJFM.lat, AIRPORTS.RJFM.lon, lat, lon);
+        const fromRjfn = computeLegMetrics(AIRPORTS.RJFN.lat, AIRPORTS.RJFN.lon, lat, lon);
+        const wptCode = `WPT${String(state.nextCustomIndex).padStart(2, '0')}`;
+
+        openDetailCard({
+          planLabel: wptCode,
+          planSubLabel: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+          category: 'CUSTOM',
+          lat,
+          lon,
+          draggable: true,
+          accentColor: '#c026d3',
+          badgeText: 'CUSTOM WAYPOINT',
+          badgeClass: 'bg-fuchsia-100 text-fuchsia-800',
+          displayName: `${wptCode} (任意指定ポイント)`,
+          subName: '追加後は地図上でドラッグ移動可能',
+          rows: [
+            { label: '座標 (DMS)', value: `${formatDMS(lat, true)} ${formatDMS(lon, false)}` },
+            { label: '座標 (10進)', value: `${lat.toFixed(5)}, ${lon.toFixed(5)}` },
+            { label: 'RJFMから', value: `${padHeading(fromRjfm.magDeg)}°M (${padHeading(fromRjfm.trueDeg)}°T) / ${fromRjfm.distNm.toFixed(1)} NM` },
+            { label: 'RJFNから', value: `${padHeading(fromRjfn.magDeg)}°M (${padHeading(fromRjfn.trueDeg)}°T) / ${fromRjfn.distNm.toFixed(1)} NM` }
+          ]
+        });
+      }
+
+      // ==========================================
+      // 9. フライトプラン管理＆ルート描画
+      // ==========================================
+      function confirmAddSelectedPoint() {
+        if (!state.selectedPoint) return;
+        const p = state.selectedPoint;
+
+        const label =
+          p.category === 'CUSTOM'
+            ? `WPT${String(state.nextCustomIndex++).padStart(2, '0')}`
+            : p.planLabel;
+
+        state.waypoints.push({
+          uid: `wpt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          label,
+          subLabel: p.planSubLabel,
+          category: p.category,
+          lat: p.lat,
+          lon: p.lon,
+          draggable: Boolean(p.draggable)
+        });
+
+        closeDetailCard();
+        renderFlightPlan();
+      }
+
+      function removeWaypointAt(index) {
+        if (index < 0 || index >= state.waypoints.length) return;
+        state.waypoints.splice(index, 1);
+        renderFlightPlan();
+      }
+
+      function undoLastWaypoint() {
+        if (state.waypoints.length === 0) return;
+        state.waypoints.pop();
+        renderFlightPlan();
+      }
+
+      function clearAllWaypoints() {
+        state.waypoints = [];
+        state.nextCustomIndex = 1;
+        renderFlightPlan();
+      }
+
+      function renderFlightPlan() {
+        layers.routeLine.clearLayers();
+        layers.routeMarkers.clearLayers();
+
+        const wpts = state.waypoints;
+        const emptyStateEl = document.getElementById('empty-plan-state');
+        const listEl = document.getElementById('waypoint-items');
+        const undoBtn = document.getElementById('btn-undo');
+        const clearBtn = document.getElementById('btn-clear');
+        const legBadge = document.getElementById('leg-count-badge');
+        const totalNmEl = document.getElementById('total-dist-nm');
+        const totalKmEl = document.getElementById('total-dist-km');
+        const totalEteEl = document.getElementById('total-ete');
+        const speedInput = document.getElementById('cruise-speed-input');
+
+        const legCount = Math.max(0, wpts.length - 1);
+        legBadge.textContent = `${legCount} ${legCount === 1 ? 'LEG' : 'LEGS'}`;
+        undoBtn.disabled = wpts.length === 0;
+        clearBtn.disabled = wpts.length === 0;
+
+        if (wpts.length === 0) {
+          emptyStateEl.classList.remove('hidden');
+          listEl.innerHTML = '';
+          totalNmEl.textContent = '0.0 NM';
+          totalKmEl.textContent = '0.0 km';
+          totalEteEl.textContent = '00:00';
+          return;
+        }
+
+        emptyStateEl.classList.add('hidden');
+
+        if (wpts.length >= 2) {
+          const latlngs = wpts.map((w) => [w.lat, w.lon]);
+          L.polyline(latlngs, {
+            color: '#ffffff',
+            weight: 6,
+            opacity: 0.9,
+            interactive: false
+          }).addTo(layers.routeLine);
+
+          L.polyline(latlngs, {
+            color: '#c026d3',
+            weight: 3.5,
+            opacity: 0.95,
+            interactive: false
+          }).addTo(layers.routeLine);
+        }
+
+        let totalNm = 0;
+        let totalKm = 0;
+        const htmlParts = [];
+
+        wpts.forEach((wpt, idx) => {
+          const seqNum = idx + 1;
+
+          const wptMarker = L.marker([wpt.lat, wpt.lon], {
+            icon: L.divIcon({
+              className: 'leaflet-div-icon',
+              iconSize: [24, 24],
+              iconAnchor: [12, 12],
+              html: `
+                <div class="w-6 h-6 rounded-full bg-fuchsia-700 border-2 border-white text-white font-mono-aviation text-[11px] font-bold flex items-center justify-center shadow-md ${wpt.draggable ? 'cursor-move' : 'cursor-pointer'}">
+                  ${seqNum}
+                </div>
+              `
+            }),
+            draggable: wpt.draggable,
+            zIndexOffset: 900
+          });
+
+          if (wpt.draggable) {
+            wptMarker.on('dragend', (ev) => {
+              const pos = ev.target.getLatLng();
+              state.waypoints[idx].lat = pos.lat;
+              state.waypoints[idx].lon = pos.lng;
+              state.waypoints[idx].subLabel = `${pos.lat.toFixed(4)}, ${pos.lng.toFixed(4)}`;
+              renderFlightPlan();
+            });
+          }
+
+          wptMarker.addTo(layers.routeMarkers);
+
+          if (idx > 0) {
+            const prev = wpts[idx - 1];
+            const leg = computeLegMetrics(prev.lat, prev.lon, wpt.lat, wpt.lon);
+            totalNm += leg.distNm;
+            totalKm += leg.distKm;
+
+            const midLat = (prev.lat + wpt.lat) / 2;
+            const midLon = (prev.lon + wpt.lon) / 2;
+            L.marker([midLat, midLon], {
+              icon: L.divIcon({
+                className: 'leaflet-div-icon',
+                iconSize: [96, 22],
+                iconAnchor: [48, 11],
+                html: `
+                  <div class="px-1.5 py-0.5 rounded bg-white/95 border border-fuchsia-400 text-fuchsia-900 font-mono-aviation text-[10px] font-bold text-center shadow-sm whitespace-nowrap">
+                    ${padHeading(leg.magDeg)}°M / ${leg.distNm.toFixed(1)}NM
+                  </div>
+                `
+              }),
+              interactive: false,
+              zIndexOffset: 850
+            }).addTo(layers.routeLine);
+
+            htmlParts.push(`
+              <div class="mx-2 px-2.5 py-1 rounded-md bg-fuchsia-50 border border-fuchsia-200 flex items-center justify-between text-[11px] font-mono-aviation text-fuchsia-900">
+                <span>LEG ${idx}: HDG <strong>${padHeading(leg.magDeg)}°M</strong> (${padHeading(leg.trueDeg)}°T)</span>
+                <span><strong>${leg.distNm.toFixed(1)} NM</strong> (${leg.distKm.toFixed(1)} km)</span>
+              </div>
+            `);
+          }
+
+          htmlParts.push(`
+            <div class="bg-white border border-slate-200 rounded-lg p-2.5 shadow-sm flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-6 h-6 rounded-full bg-fuchsia-700 text-white font-mono-aviation text-xs font-bold flex items-center justify-center shrink-0">
+                  ${seqNum}
+                </span>
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-slate-900 truncate">${wpt.label}</div>
+                  <div class="text-[10px] font-mono-aviation text-slate-500 truncate">${wpt.subLabel}</div>
+                </div>
+              </div>
+              <button type="button" data-remove-idx="${idx}" aria-label="ポイント削除"
+                class="btn-remove-wpt p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          `);
+        });
+
+        listEl.innerHTML = htmlParts.join('');
+
+        listEl.querySelectorAll('.btn-remove-wpt').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.getAttribute('data-remove-idx'));
+            removeWaypointAt(idx);
+          });
+        });
+
+        totalNmEl.textContent = `${totalNm.toFixed(1)} NM`;
+        totalKmEl.textContent = `${totalKm.toFixed(1)} km`;
+
+        const speedKt = Math.max(20, Number(speedInput.value) || 120);
+        const totalMinutes = Math.round((totalNm / speedKt) * 60);
+        const hrs = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+        const mins = String(totalMinutes % 60).padStart(2, '0');
+        totalEteEl.textContent = `${hrs}:${mins}`;
+      }
+
+      // ==========================================
+      // 10. UIイベント結線
+      // ==========================================
+      function bindUiControls() {
+        const btnRings = document.getElementById('toggle-rings');
+        const btnCompass = document.getElementById('toggle-compass');
+        const btnNavaids = document.getElementById('toggle-navaids');
+        const btnVrp = document.getElementById('toggle-vrp');
+        const btnObstacles = document.getElementById('toggle-obstacles');
+        const btnRecenter = document.getElementById('btn-recenter');
+        const btnCloseDetail = document.getElementById('btn-close-detail');
+        const btnConfirmAdd = document.getElementById('btn-confirm-add-waypoint');
+        const btnUndo = document.getElementById('btn-undo');
+        const btnClear = document.getElementById('btn-clear');
+        const speedInput = document.getElementById('cruise-speed-input');
+
+        btnRings.addEventListener('click', () => {
+          state.showRings = !state.showRings;
+          btnRings.textContent = `5NM圏: ${state.showRings ? 'ON' : 'OFF'}`;
+          btnRings.className = state.showRings
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-700 text-white border border-sky-800 shadow-sm hover:bg-sky-800 transition'
+            : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-600 border border-slate-300 shadow-sm hover:bg-slate-100 transition';
+          renderAirportRings();
+        });
+
+        btnCompass.addEventListener('click', () => {
+          state.showCompassRose = !state.showCompassRose;
+          btnCompass.textContent = `コンパスローズ: ${state.showCompassRose ? 'ON' : 'OFF'}`;
+          btnCompass.className = state.showCompassRose
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 text-white border border-blue-800 shadow-sm hover:bg-blue-800 transition'
+            : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-600 border border-slate-300 shadow-sm hover:bg-slate-100 transition';
+          renderCompassRoses();
+        });
+
+        btnNavaids.addEventListener('click', () => {
+          state.showNavaids = !state.showNavaids;
+          btnNavaids.textContent = `NAVAID: ${state.showNavaids ? 'ON' : 'OFF'}`;
+          btnNavaids.className = state.showNavaids
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-700 text-white border border-indigo-800 shadow-sm hover:bg-indigo-800 transition'
+            : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-600 border border-slate-300 shadow-sm hover:bg-slate-100 transition';
+          renderAirportsAndNavaids();
+        });
+
+        btnVrp.addEventListener('click', () => {
+          state.showVrp = !state.showVrp;
+          btnVrp.textContent = `Visual REP: ${state.showVrp ? 'ON' : 'OFF'}`;
+          btnVrp.className = state.showVrp
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white border border-slate-900 shadow-sm hover:bg-slate-900 transition'
+            : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-600 border border-slate-300 shadow-sm hover:bg-slate-100 transition';
+          renderVisualReps();
+        });
+
+        btnObstacles.addEventListener('click', () => {
+          state.showObstacles = !state.showObstacles;
+          btnObstacles.textContent = `障害物・山岳: ${state.showObstacles ? 'ON' : 'OFF'}`;
+          btnObstacles.className = state.showObstacles
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-700 text-white border border-amber-800 shadow-sm hover:bg-amber-800 transition'
+            : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/95 text-slate-600 border border-slate-300 shadow-sm hover:bg-slate-100 transition';
+          renderMountainsAndObstacles();
+        });
+
+        btnRecenter.addEventListener('click', () => {
+          if (!map) return;
+          const centerLat = (AIRPORTS.RJFM.lat + AIRPORTS.RJFN.lat) / 2;
+          const centerLon = (AIRPORTS.RJFM.lon + AIRPORTS.RJFN.lon) / 2;
+          map.setView([centerLat, centerLon], 11);
+        });
+
+        btnCloseDetail.addEventListener('click', closeDetailCard);
+        btnConfirmAdd.addEventListener('click', confirmAddSelectedPoint);
+        btnUndo.addEventListener('click', undoLastWaypoint);
+        btnClear.addEventListener('click', clearAllWaypoints);
+        speedInput.addEventListener('input', renderFlightPlan);
+      }
+
+      window.addEventListener('DOMContentLoaded', () => {
+        bindUiControls();
+        initMap();
+      });
+    })();
+  </script>
+</body>
+</html>
